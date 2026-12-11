@@ -1,8 +1,9 @@
 import { useRef, useState, useEffect } from 'react';
-import { Animated, BackHandler, Easing, PanResponder, Pressable, StyleSheet, Text, ToastAndroid, useWindowDimensions, View } from 'react-native';
+import { Alert, Animated, BackHandler, Easing, Linking, PanResponder, Pressable, StyleSheet, Text, ToastAndroid, useWindowDimensions, View } from 'react-native';
 import { SafeAreaProvider, useSafeAreaInsets } from 'react-native-safe-area-context';
 import { StatusBar } from 'expo-status-bar';
 import { WebView } from 'react-native-webview';
+import appJson from './app.json';
 
 // 각 사이트의 배경색과 맞춘 배경색
 const SITES = [
@@ -39,6 +40,16 @@ p.remove();})();true;`;
 // 페이지가 로드되기 전 흰 배경이 보이지 않게, 문서 시작 시점 사이트 배경색으로 미리 배경 칠함
 const bgJs = (c) => `(function(){function f(){var d=document.documentElement;if(d)d.style.backgroundColor='${c}';return !!d}
 if(!f())new MutationObserver(function(_,o){if(f())o.disconnect()}).observe(document,{childList:true});})();true;`;
+
+// 새 버전 안내: GitHub 최신 Release 의 태그(v1.2.3)가 앱 버전보다 높으면 Release 페이지를 열도록 안내한다.
+// 새 버전을 낼 때는 app.json 의 version 을 올리고, 같은 번호의 태그(vX.Y.Z)로 Release 를 만든다.
+const REPO = 'iidxgator/badger';
+const newer = (a, b) => { // a 가 b 보다 높은 버전인가 ("v1.2.3" 형식, 숫자 부분만 비교)
+  const n = (v) => v.replace(/^v/i, '').split('.').map((x) => parseInt(x, 10) || 0);
+  const [x, y] = [n(a), n(b)];
+  for (let i = 0; i < Math.max(x.length, y.length); i++) if ((x[i] || 0) !== (y[i] || 0)) return (x[i] || 0) > (y[i] || 0);
+  return false;
+};
 
 const toast = (m) => ToastAndroid.show(m, ToastAndroid.SHORT);
 
@@ -106,6 +117,20 @@ function Main() {
     else if (r === 'login') toast('로그인 후 다시 시도해주세요.');
     else toast('eagate 페이지에서 실행해주세요.');
   };
+
+  useEffect(() => { // 실패하면 조용히 넘어간다 (오프라인 등)
+    fetch(`https://api.github.com/repos/${REPO}/releases/latest`)
+      .then((res) => (res.ok ? res.json() : null))
+      .then((rel) => {
+        if (rel?.tag_name && rel.html_url?.startsWith('https://github.com/') && newer(rel.tag_name, appJson.expo.version)) {
+          Alert.alert(`새 버전 ${rel.tag_name}`, '다운로드 페이지를 열까요?', [
+            { text: '나중에', style: 'cancel' },
+            { text: '열기', onPress: () => Linking.openURL(rel.html_url) },
+          ]);
+        }
+      })
+      .catch(() => {});
+  }, []);
 
   useEffect(() => {
     const h = BackHandler.addEventListener('hardwareBackPress', () => {
