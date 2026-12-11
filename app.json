@@ -1,24 +1,40 @@
 {
   "expo": {
-    "name": "ohsorry_app",
-    "slug": "ohsorry_app",
+    "name": "Badger",
+    "slug": "badger",
     "version": "1.0.0",
     "orientation": "portrait",
     "icon": "./assets/icon.png",
-    "userInterfaceStyle": "light",
+    "userInterfaceStyle": "dark",
     "ios": {
       "supportsTablet": true
     },
     "android": {
+      "package": "com.badger.app",
       "adaptiveIcon": {
-        "backgroundColor": "#E6F4FE",
         "foregroundImage": "./assets/android-icon-foreground.png",
-        "backgroundImage": "./assets/android-icon-background.png",
-        "monochromeImage": "./assets/android-icon-monochrome.png"
+        "backgroundColor": "#1a1a1a"
       }
     },
     "web": {
       "favicon": "./assets/favicon.png"
-    }
+    },
+    "plugins": [
+      [
+        "expo-splash-screen",
+        {
+          "image": "./assets/splash-icon.png",
+          "imageWidth": 240,
+          "backgroundColor": "#000000"
+        }
+      ]
+    ],
+    "backgroundColor": "#1a1a1a",
+    "extra": {
+      "eas": {
+        "projectId": "2091b117-6d1c-47eb-b33e-f2086b11822f"
+      }
+    },
+    "owner": "iidxgator"
   }
 }
