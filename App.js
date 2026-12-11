@@ -123,9 +123,9 @@ function Main() {
       .then((res) => (res.ok ? res.json() : null))
       .then((rel) => {
         if (rel?.tag_name && rel.html_url?.startsWith('https://github.com/') && newer(rel.tag_name, appJson.expo.version)) {
-          Alert.alert(`새 버전 ${rel.tag_name}`, '다운로드 페이지를 열까요?', [
-            { text: '나중에', style: 'cancel' },
+          Alert.alert('업데이트', `새 버전(${rel.tag_name})이 발견되었어요. 다운로드 페이지를 열까요?`, [
             { text: '열기', onPress: () => Linking.openURL(rel.html_url) },
+            { text: '나중에', style: 'cancel' },
           ]);
         }
       })
