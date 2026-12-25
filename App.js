@@ -1,34 +1,26 @@
 import { useRef, useState, useEffect } from 'react';
-import { Alert, Animated, BackHandler, Easing, Linking, PanResponder, Pressable, StyleSheet, Text, ToastAndroid, useWindowDimensions, View } from 'react-native';
+import { Alert, Animated, BackHandler, Easing, Linking, PanResponder, Pressable, ScrollView, StyleSheet, Text, TextInput, ToastAndroid, useWindowDimensions, View } from 'react-native';
+import AsyncStorage from '@react-native-async-storage/async-storage';
 import { SafeAreaProvider, useSafeAreaInsets } from 'react-native-safe-area-context';
 import { StatusBar } from 'expo-status-bar';
 import { WebView } from 'react-native-webview';
 import appJson from './app.json';
+import { EA_HOST, findJs, hostOf, metaOf, newer, parseConfig } from './lib';
+import Settings from './Settings';
 
-// 각 사이트의 배경색과 맞춘 배경색
-const SITES = [
-  { name: 'OhSorry', url: 'https://iidx.in/', bg: '#1a1a1a', selfInset: true },
-  { name: 'scoredp', url: 'https://scoredp.vercel.app/', bg: '#0b0b13' },
-  { name: 'DPOPz', url: 'https://dpopz.vercel.app/', bg: '#333333', noOpen: true /* 다른 사이트의 새 창 요청을 이 탭으로 보내지 않음 */ },
-  { name: 'eagate', url: 'https://p.eagate.573.jp/game/2dx/34/index.html' },
-];
-const EA = SITES.findIndex((s) => s.name === 'eagate');
-
-// eagate 페이지에서 실행할 스크립트
-const SCRIPTS = [
-  { name: 'OhSorry', code: "fetch('https://gist.githubusercontent.com/OhSorry-DP/c3da608194c44f431abd2f1a7a4a9f5e/raw/ohsorry.js?t='+Date.now()).then(r=>r.text()).then(eval)" },
-  { name: 'scoredp', code: '$.getScript("https://scoredp.duckdns.org/c");' },
-];
+const STORE = 'config'; // 사이트, 스크립트 목록 저장 키
 
 // 로그인 링크가 있고 DJ NAME 이 비어있으면('---') 로그인x
 const CHECK = `(function(){var s='ok',L=document.querySelector('a[href^="/gate/p/login.html"]'),
 D=document.querySelector('a[href*="djdata/status.html"] li:last-child'),dj=D?D.textContent.trim():null;
-if(location.hostname!=='p.eagate.573.jp')s='host';
+if(location.hostname!=='${EA_HOST}')s='host';
 else if(location.pathname.indexOf('/gate/p/login')===0||(L&&(dj===null||dj===''||dj==='---')))s='login';
 window.ReactNativeWebView.postMessage(s);})();true;`;
 
 // 플로팅 버튼 크기, 가장자리 간격
-const FAB = 48, EDGE = 16; 
+const FAB = 48, EDGE = 16;
+// 메뉴 여백, 버튼 간격. 한 줄에 버튼 4개가 보이도록 폭 계산
+const PAD = 16, GAP = 8;
 
 // 사이트가 여백을 넣는 경우 그만큼 빼서 이중 여백 방지
 const ENV_JS = `(function(){var p=document.createElement('div');
@@ -37,28 +29,36 @@ document.body.appendChild(p);var c=getComputedStyle(p);
 window.ReactNativeWebView.postMessage(JSON.stringify({env:[parseFloat(c.paddingTop)||0,parseFloat(c.paddingBottom)||0]}));
 p.remove();})();true;`;
 
-// 페이지가 로드되기 전 흰 배경이 보이지 않게, 문서 시작 시점 사이트 배경색으로 미리 배경 칠함
-const bgJs = (c) => `(function(){function f(){var d=document.documentElement;if(d)d.style.backgroundColor='${c}';return !!d}
-if(!f())new MutationObserver(function(_,o){if(f())o.disconnect()}).observe(document,{childList:true});})();true;`;
+// 메뉴 배경색. 로딩 중 화면에 사용
+const BG = '#1e1e24';
+// 페이지가 로드되기 전 흰 배경이 보이지 않게 메뉴 배경색으로 칠하고, 문서를 읽은 뒤 원래 배경으로 되돌림
+const BG_JS = `(function(){function f(){var d=document.documentElement;if(d)d.style.backgroundColor='${BG}';return !!d}
+if(!f())new MutationObserver(function(_,o){if(f())o.disconnect()}).observe(document,{childList:true});
+document.addEventListener('DOMContentLoaded',function(){var d=document.documentElement,t='rgba(0, 0, 0, 0)';d.style.backgroundColor='';
+if(getComputedStyle(d).backgroundColor===t&&(!document.body||getComputedStyle(document.body).backgroundColor===t))d.style.backgroundColor='Canvas';});})();true;`;
 
-// 새 버전 안내: GitHub 최신 Release 의 태그(v1.2.3)가 앱 버전보다 높으면 Release 페이지를 열도록 안내한다.
-// 새 버전을 낼 때는 app.json 의 version 을 올리고, 같은 번호의 태그(vX.Y.Z)로 Release 를 만든다.
+// 새 버전 안내: GitHub 최신 Release의 태그가 앱 버전보다 높으면 Release 페이지를 열도록 안내
+// 새 버전을 낼 때는 app.json의 version을 올리고, 같은 번호의 태그로 Release 생성
 const REPO = 'iidxgator/badger';
-const newer = (a, b) => { // a 가 b 보다 높은 버전인가 ("v1.2.3" 형식, 숫자 부분만 비교)
-  const n = (v) => v.replace(/^v/i, '').split('.').map((x) => parseInt(x, 10) || 0);
-  const [x, y] = [n(a), n(b)];
-  for (let i = 0; i < Math.max(x.length, y.length); i++) if ((x[i] || 0) !== (y[i] || 0)) return (x[i] || 0) > (y[i] || 0);
-  return false;
-};
 
 const toast = (m) => ToastAndroid.show(m, ToastAndroid.SHORT);
 
-function Main() {
+const FindIcon = () => <View style={styles.lens}><View style={styles.lensBar} /></View>;
+
+function Main({ initial }) {
   const insets = useSafeAreaInsets();
-  const [cur, setCur] = useState(0);
+  const [config, setConfig] = useState(initial);
+  const { sites, scripts } = config;
+  const [curId, setCur] = useState(sites[0].id);
+  const site = sites.find((s) => s.id === curId) || sites[0]; // 보던 사이트가 삭제되면 첫 사이트로
+  const cur = site.id;
+  const meta = metaOf(site.url);
+  const ea = sites.find((s) => hostOf(s.url) === EA_HOST)?.id;
   const [open, setOpen] = useState(false);
-  // 새로고침 중 흰 화면이 비치지 않게 사이트 배경색으로 덮음
-  const cov = useRef(new Animated.Value(0)).current;
+  const [settings, setSettings] = useState(false);
+  const settingsBack = useRef(null);
+  const [find, setFind] = useState(null); // 페이지 내 찾기 { q, i, n }
+  const cov = useRef(new Animated.Value(0)).current; // 새로고침 중 흰 화면이 비치지 않게 메뉴 배경색으로 덮음
   const spin = useRef(new Animated.Value(0)).current;
   const reloading = useRef(false);
   const covTimer = useRef(null);
@@ -77,48 +77,77 @@ function Main() {
     refs.current[cur]?.reload();
     covTimer.current = setTimeout(endReload, 15000);
   };
-  const [nav, setNav] = useState({}); // 새 창 요청으로 열 시작 주소 (탭별)
+  // 아래 탭별 상태는 순서가 바뀌어도 섞이지 않게 사이트 ID로 구분
+  const [nav, setNav] = useState({}); // 시작 주소
   const [env, setEnv] = useState({}); // 사이트가 사용하는 안전영역 {t,b}
-  const [mounted, setMounted] = useState({ 0: true });
-  const refs = useRef([]);
+  const [mounted, setMounted] = useState({});
+  const refs = useRef({});
   const canBack = useRef({});
   const pending = useRef(null);
 
+  const changeConfig = (c) => {
+    // 주소가 바뀐 탭은 새 주소로 다시 시작
+    const moved = c.sites.filter((s) => sites.some((o) => o.id === s.id && o.url !== s.url));
+    if (moved.length) setNav((n) => { const m = { ...n }; moved.forEach((s) => delete m[s.id]); return m; });
+    setConfig(c);
+    AsyncStorage.setItem(STORE, JSON.stringify(c)).catch(() => toast('설정을 저장하지 못했어요.'));
+  };
+
+  const load = (id, u) => refs.current[id]?.injectJavaScript(`location.href=${JSON.stringify(u)};true;`);
   // (target=_blank, window.open)을 각 사이트의 탭으로 열고, 아니면 현재 탭에서
-  const hostOf = (u) => (/^https?:/i.test(u) ? u.split('/')[2] : undefined);
   const openUrl = (u, from) => {
     const h = hostOf(u); if (!h) return;
-    const k = SITES.findIndex((x) => !x.noOpen && hostOf(x.url) === h);
-    const to = k >= 0 ? k : from;
-    if (mounted[to]) refs.current[to]?.injectJavaScript(`location.href=${JSON.stringify(u)};true;`);
+    const to = sites.find((x) => !metaOf(x.url).noOpen && hostOf(x.url) === h)?.id || from;
+    if (refs.current[to]) load(to, u);
     else setNav((n) => ({ ...n, [to]: u })); // 아직 안 띄운 탭은 처음부터 그 주소로 시작
-    setMounted((m) => ({ ...m, [to]: true })); setCur(to); setOpen(false);
+    setCur(to); setOpen(false);
   };
-  const goHome = () => {
-    refs.current[cur]?.injectJavaScript(`location.href=${JSON.stringify(SITES[cur].url)};true;`);
-    setOpen(false);
-  };
-
-  const go = (i) => { setMounted((m) => ({ ...m, [i]: true })); setCur(i); setOpen(false); };
+  const goHome = () => { load(cur, site.url); setOpen(false); };
+  const go = (id) => { setCur(id); setOpen(false); };
 
   const runScript = (s) => {
+    setOpen(false);
+    if (!ea) return toast('설정에서 eagate 사이트를 추가해주세요.');
     pending.current = s;
-    setMounted((m) => ({ ...m, [EA]: true }));
-    setCur(EA); setOpen(false);
+    setCur(ea);
     // 방금 마운트된 경우를 위해 다음 틱에 실행
-    setTimeout(() => refs.current[EA]?.injectJavaScript(CHECK), 100);
+    setTimeout(() => refs.current[ea]?.injectJavaScript(CHECK), 100);
   };
 
-  const onMessage = (e) => {
+  const onCheck = (r) => {
     const s = pending.current; if (!s) return;
     pending.current = null;
-    const r = e.nativeEvent.data;
-    if (r === 'ok') { refs.current[EA].injectJavaScript(s.code + ';true;'); toast(s.name); }
+    if (r === 'ok') { refs.current[ea]?.injectJavaScript(s.code + '\n;true;'); toast(s.name); }
     else if (r === 'login') toast('로그인 후 다시 시도해주세요.');
     else toast('eagate 페이지에서 실행해주세요.');
   };
 
-  useEffect(() => { // 실패하면 조용히 넘어간다 (오프라인 등)
+  const onMessage = (id, d, url) => {
+    if (d[0] !== '{') { if (id === ea) onCheck(d); return; }
+    let m; try { m = JSON.parse(d); } catch { return; }
+    if (Array.isArray(m.env)) {
+      // 탭의 설정 주소가 아니라 지금 열린 페이지 기준. 링크로 다른 사이트에 가도 맞도록
+      const [t, b] = m.env.map((x) => (metaOf(url).selfInset && Number(x)) || 0);
+      setEnv((v) => (v[id]?.t === t && v[id]?.b === b ? v : { ...v, [id]: { t, b } }));
+    } else if (Array.isArray(m.find) && id === cur) {
+      const [i, n] = m.find.map((x) => Number(x) || 0);
+      setFind((f) => f && { ...f, i, n });
+    }
+  };
+
+  const doFind = (q, step) => {
+    setFind((f) => ({ i: 0, n: 0, ...f, q }));
+    refs.current[cur]?.injectJavaScript(findJs(q, step));
+  };
+  const closeFind = () => { refs.current[cur]?.injectJavaScript(findJs('', 0)); setFind(null); };
+
+  // 한 번 연 탭은 계속 띄워 두고, 탭을 옮기면 찾기를 닫음
+  useEffect(() => {
+    setMounted((m) => ({ ...m, [cur]: true }));
+    return () => { refs.current[cur]?.injectJavaScript(findJs('', 0)); setFind(null); };
+  }, [cur]);
+
+  useEffect(() => { // 실패하면 통과
     fetch(`https://api.github.com/repos/${REPO}/releases/latest`)
       .then((res) => (res.ok ? res.json() : null))
       .then((rel) => {
@@ -132,14 +161,17 @@ function Main() {
       .catch(() => {});
   }, []);
 
+  const finding = !!find;
   useEffect(() => {
     const h = BackHandler.addEventListener('hardwareBackPress', () => {
+      if (settings) { settingsBack.current?.(); return true; }
       if (open) { setOpen(false); return true; }
+      if (finding) { closeFind(); return true; }
       if (canBack.current[cur]) { refs.current[cur]?.goBack(); return true; }
       return false;
     });
     return () => h.remove();
-  }, [cur, open]);
+  }, [cur, open, settings, finding]);
 
   // 드래그 후 놓으면 좌우 가장자리로 붙는 플로팅 버튼
   const { width: W, height: H } = useWindowDimensions();
@@ -160,73 +192,83 @@ function Main() {
     },
   })).current;
 
+  const btn = [styles.btn, { width: Math.floor((W - PAD * 2 - GAP * 3) / 4) }];
+  const label = (t) => <Text style={styles.t} numberOfLines={1}>{t}</Text>;
+
   return (
-    <View style={[styles.root, { backgroundColor: SITES[cur].bg || '#111' }]}>
+    <View style={[styles.root, { backgroundColor: meta.bg || '#111' }]}>
       <StatusBar style="light" />
       <View style={styles.flex}>
-        {SITES.map((s, i) => mounted[i] && (
-          <View
-            key={s.name}
-            pointerEvents={i === cur ? 'auto' : 'none'}
-            style={[StyleSheet.absoluteFill, { top: insets.top - (s.selfInset ? env[i]?.t || 0 : 0), bottom: insets.bottom - (s.selfInset ? env[i]?.b || 0 : 0), opacity: i === cur ? 1 : 0, zIndex: i === cur ? 1 : 0 }]}
-          >
-            <WebView
-              ref={(r) => (refs.current[i] = r)}
-              source={{ uri: nav[i] || s.url }}
-              onOpenWindow={(e) => openUrl(e.nativeEvent.targetUrl, i)}
-              style={styles.web}
-              sharedCookiesEnabled
-              thirdPartyCookiesEnabled
-              domStorageEnabled
-              onLoadEnd={() => { if (i === cur) endReload(); }}
-              onNavigationStateChange={(n) => { canBack.current[i] = n.canGoBack; }}
-              injectedJavaScriptBeforeContentLoaded={bgJs(s.bg || '#111')}
-              injectedJavaScript={ENV_JS}
-              onMessage={(e) => {
-                const d = e.nativeEvent.data;
-                if (d[0] === '{') { const [t, b] = JSON.parse(d).env; setEnv((v) => (v[i]?.t === t && v[i]?.b === b ? v : { ...v, [i]: { t, b } })); }
-                else if (i === EA) onMessage(e);
-              }}
-            />
-          </View>
-        ))}
+        {sites.filter((s) => mounted[s.id] || s.id === cur).sort((a, b) => (a.id < b.id ? -1 : 1)).map((s) => {
+          const on = s.id === cur, e = env[s.id] || { t: 0, b: 0 };
+          return (
+            <View
+              key={s.id}
+              pointerEvents={on ? 'auto' : 'none'}
+              style={[StyleSheet.absoluteFill, { top: insets.top - e.t, bottom: insets.bottom - e.b, opacity: on ? 1 : 0, zIndex: on ? 1 : 0 }]}
+            >
+              <WebView
+                ref={(r) => { refs.current[s.id] = r; }}
+                source={{ uri: nav[s.id] || s.url }}
+                onOpenWindow={(ev) => openUrl(ev.nativeEvent.targetUrl, s.id)}
+                style={styles.web}
+                sharedCookiesEnabled
+                thirdPartyCookiesEnabled
+                domStorageEnabled
+                onLoadEnd={() => { if (on) endReload(); }}
+                onNavigationStateChange={(n) => { canBack.current[s.id] = n.canGoBack; }}
+                injectedJavaScriptBeforeContentLoaded={BG_JS}
+                injectedJavaScript={ENV_JS}
+                onMessage={(ev) => onMessage(s.id, ev.nativeEvent.data, ev.nativeEvent.url)}
+              />
+            </View>
+          );
+        })}
       </View>
 
-      <Animated.View pointerEvents="none" style={[StyleSheet.absoluteFill, styles.cover, { backgroundColor: SITES[cur].bg || '#111', opacity: cov }]}>
+      <Animated.View pointerEvents="none" style={[StyleSheet.absoluteFill, styles.cover, { opacity: cov }]}>
         <Animated.Text style={[styles.coverIcon, { transform: [{ rotate: spin.interpolate({ inputRange: [0, 1], outputRange: ['0deg', '360deg'] }) }] }]}>↻</Animated.Text>
-        <Text style={styles.coverT}>새로고침 중…</Text>
+        <Text style={styles.coverT}>새로고침 중...</Text>
       </Animated.View>
+
+      {find && (
+        <View style={[styles.find, { paddingTop: insets.top }]}>
+          <TextInput
+            style={styles.findInput} autoFocus value={find.q} onChangeText={(q) => doFind(q, 0)}
+            onSubmitEditing={() => doFind(find.q, 1)} submitBehavior="submit" returnKeyType="search"
+            placeholder="페이지에서 찾기" placeholderTextColor="#777" autoCapitalize="none" autoCorrect={false}
+          />
+          <Text style={styles.findN}>{find.q ? `${find.i}/${find.n}` : ''}</Text>
+          <Pressable style={styles.findBtn} onPress={() => doFind(find.q, -1)} accessibilityLabel="이전 결과"><Text style={styles.t}>▲</Text></Pressable>
+          <Pressable style={styles.findBtn} onPress={() => doFind(find.q, 1)} accessibilityLabel="다음 결과"><Text style={styles.t}>▼</Text></Pressable>
+          <Pressable style={styles.findBtn} onPress={closeFind} accessibilityLabel="찾기 닫기"><Text style={styles.t}>✕</Text></Pressable>
+        </View>
+      )}
 
       {open && (
         <Pressable style={[StyleSheet.absoluteFill, styles.backdrop]} onPress={() => setOpen(false)}>
           <Pressable style={[styles.sheet, { paddingBottom: insets.bottom + 16 }]}>
-            <View style={styles.row2}>
-              <Pressable style={[styles.reload, styles.flex]} onPress={goHome}>
-                <Text style={styles.t}>⌂  홈</Text>
-              </Pressable>
-              <Pressable style={[styles.reload, styles.flex]} onPress={startReload}>
-                <Text style={styles.t}>↻  새로고침</Text>
-              </Pressable>
+            <View style={styles.row}>
+              <Pressable style={[btn, styles.tall]} onPress={() => { setOpen(false); setSettings(true); }}><Text style={styles.icon}>{'⚙\uFE0E'}</Text><Text style={styles.small}>설정</Text></Pressable>
+              <Pressable style={[btn, styles.tall]} onPress={goHome}><Text style={styles.icon}>⌂</Text><Text style={styles.small}>홈</Text></Pressable>
+              <Pressable style={[btn, styles.tall]} onPress={startReload}><Text style={styles.icon}>↻</Text><Text style={styles.small}>새로고침</Text></Pressable>
+              <Pressable style={[btn, styles.tall]} onPress={() => { setOpen(false); setFind({ q: '', i: 0, n: 0 }); }}><FindIcon /><Text style={styles.small}>찾기</Text></Pressable>
             </View>
             <Text style={styles.h}>사이트</Text>
-            <View style={styles.row}>
-              {SITES.map((s, i) => (
-                <Pressable key={s.name} style={[styles.chip, i === cur && styles.chipOn]} onPress={() => go(i)}>
-                  <Text style={styles.t}>{s.name}</Text>
-                </Pressable>
-              ))}
-            </View>
-            <Text style={styles.h}>스크립트</Text>
-            {SCRIPTS.map((s) => (
-              <Pressable key={s.name} style={styles.btn} onPress={() => runScript(s)}>
-                <Text style={styles.t}>▶ {s.name}</Text>
-              </Pressable>
-            ))}
+            <ScrollView horizontal showsHorizontalScrollIndicator={false} style={styles.scroll} contentContainerStyle={styles.scrollIn}>
+              {sites.map((s) => <Pressable key={s.id} style={[btn, s.id === cur && styles.btnOn]} onPress={() => go(s.id)}>{label(s.name)}</Pressable>)}
+            </ScrollView>
+            {scripts.length > 0 && <Text style={styles.h}>스크립트</Text>}
+            <ScrollView horizontal showsHorizontalScrollIndicator={false} style={styles.scroll} contentContainerStyle={styles.scrollIn}>
+              {scripts.map((s) => <Pressable key={s.id} style={btn} onPress={() => runScript(s)}>{label(s.name)}</Pressable>)}
+            </ScrollView>
           </Pressable>
         </Pressable>
       )}
 
-      {!open && (
+      {settings && <Settings config={config} onChange={changeConfig} onClose={() => setSettings(false)} insets={insets} backRef={settingsBack} />}
+
+      {!open && !settings && (
         <Animated.View {...pan.panHandlers} style={[styles.fab, { transform: fab.getTranslateTransform() }]}>
           <Pressable style={styles.fabIn} onPress={() => setOpen(true)}>
             <Text style={styles.fabT}>☰</Text>
@@ -238,25 +280,35 @@ function Main() {
 }
 
 export default function App() {
-  return <SafeAreaProvider><Main /></SafeAreaProvider>;
+  const [initial, setInitial] = useState(null);
+  useEffect(() => { AsyncStorage.getItem(STORE).catch(() => null).then((raw) => setInitial(parseConfig(raw))); }, []);
+  return <SafeAreaProvider>{initial && <Main initial={initial} />}</SafeAreaProvider>;
 }
 
 const styles = StyleSheet.create({
   root: { flex: 1, backgroundColor: '#111', overflow: 'hidden' },
   flex: { flex: 1 },
-  web: { flex: 1, backgroundColor: '#111' },
+  web: { flex: 1, backgroundColor: BG },
   backdrop: { backgroundColor: '#0008', justifyContent: 'flex-end', zIndex: 10 },
-  sheet: { backgroundColor: '#1e1e24', padding: 16, borderTopLeftRadius: 16, borderTopRightRadius: 16 },
-  h: { color: '#999', fontSize: 12, marginTop: 8, marginBottom: 8 },
-  row: { flexDirection: 'row', flexWrap: 'wrap', gap: 8 },
-  chip: { paddingVertical: 10, paddingHorizontal: 16, borderRadius: 8, backgroundColor: '#333' },
-  chipOn: { backgroundColor: '#c2185b' },
-  cover: { zIndex: 5, alignItems: 'center', justifyContent: 'center' },
+  sheet: { backgroundColor: BG, padding: PAD, borderTopLeftRadius: 16, borderTopRightRadius: 16 },
+  h: { color: '#999', fontSize: 12, marginTop: 16, marginBottom: 8 },
+  row: { flexDirection: 'row', gap: GAP },
+  scroll: { marginHorizontal: -PAD, flexGrow: 0 }, // 화면 끝까지 스크롤되게
+  scrollIn: { paddingHorizontal: PAD, gap: GAP },
+  btn: { height: 44, paddingHorizontal: 6, borderRadius: 8, backgroundColor: '#333', alignItems: 'center', justifyContent: 'center' },
+  btnOn: { backgroundColor: '#c2185b' },
+  tall: { height: 60 },
+  icon: { color: '#fff', fontSize: 20, lineHeight: 26 },
+  small: { color: '#fff', fontSize: 12, marginTop: 2 },
+  lens: { width: 14, height: 14, borderRadius: 7, borderWidth: 2, borderColor: '#fff', marginTop: 4, marginRight: 4, marginBottom: 8 },
+  lensBar: { position: 'absolute', width: 7, height: 2, backgroundColor: '#fff', left: 9, top: 11, transform: [{ rotate: '45deg' }] },
+  cover: { backgroundColor: BG, zIndex: 5, alignItems: 'center', justifyContent: 'center' },
   coverIcon: { color: '#fff', fontSize: 34 },
   coverT: { color: '#aaa', fontSize: 12, marginTop: 6 },
-  row2: { flexDirection: 'row', gap: 8, marginBottom: 4 },
-  reload: { paddingVertical: 14, paddingHorizontal: 16, borderRadius: 8, backgroundColor: '#2f2f38', marginBottom: 4 },
-  btn: { paddingVertical: 14, paddingHorizontal: 16, borderRadius: 8, backgroundColor: '#333', marginBottom: 8 },
+  find: { position: 'absolute', left: 0, right: 0, top: 0, zIndex: 8, flexDirection: 'row', alignItems: 'center', paddingLeft: PAD, paddingRight: 4, backgroundColor: BG },
+  findInput: { flex: 1, height: 52, color: '#fff', fontSize: 15 },
+  findN: { color: '#999', fontSize: 12, marginHorizontal: 8 },
+  findBtn: { width: 44, height: 52, alignItems: 'center', justifyContent: 'center' },
   t: { color: '#fff', fontSize: 15 },
   fab: { position: 'absolute', left: 0, top: 0, opacity: 0.85, zIndex: 10 },
   fabIn: { width: FAB, height: FAB, borderRadius: FAB / 2, backgroundColor: '#c2185b', borderWidth: 2, borderColor: '#fff', elevation: 6, alignItems: 'center', justifyContent: 'center' },
