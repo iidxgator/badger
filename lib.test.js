@@ -1,5 +1,5 @@
 import assert from 'node:assert/strict';
-import { cleanCode, cleanUrl, DEFAULTS, dropIndex, findJs, hostOf, metaOf, move, newer, parseConfig } from './lib.js';
+import { cleanCode, cleanUrl, DEFAULTS, dropIndex, findJs, hostOf, metaOf, move, newer, parseConfig, tabFor } from './lib.js';
 
 assert.equal(cleanUrl(' iidx.in '), 'https://iidx.in');
 assert.equal(cleanUrl('https://a.com/b?c=1#d'), 'https://a.com/b?c=1#d');
@@ -12,11 +12,19 @@ assert.equal(cleanCode(' a("%20") '), 'a("%20")');
 assert.equal(hostOf('https://IIDX.in?x'), 'iidx.in');
 assert.equal(metaOf('https://iidx.in/howto').selfInset, true);
 assert.deepEqual(metaOf('https://example.com'), {});
+assert.equal(hostOf('https://www.a.com/x'), hostOf('https://a.com'));
+
+assert.equal(tabFor('p.eagate.573.jp', DEFAULTS.sites, 's1', 'https://iidx.in/'), 's4');
+assert.equal(tabFor('p.eagate.573.jp', DEFAULTS.sites, 's1', 'https://p.eagate.573.jp/x'), 's1');
+assert.equal(tabFor('a.com', DEFAULTS.sites, 's1', 'https://iidx.in/'), undefined);
 
 assert.equal(parseConfig(null), DEFAULTS);
 assert.equal(parseConfig('{깨짐'), DEFAULTS);
 assert.equal(parseConfig('{"sites":[],"scripts":[]}'), DEFAULTS);
 assert.deepEqual(parseConfig(JSON.stringify(DEFAULTS)), DEFAULTS);
+const old = (url) => parseConfig(JSON.stringify({ ...DEFAULTS, sites: [{ id: 's4', name: '내 eagate', url }] })).sites[0];
+assert.deepEqual(old('https://p.eagate.573.jp/game/2dx/34/index.html'), { id: 's4', name: '내 eagate', url: 'https://p.eagate.573.jp/' });
+assert.equal(old('https://p.eagate.573.jp/game/sdvx/vii/index.html').url, 'https://p.eagate.573.jp/game/sdvx/vii/index.html');
 assert.equal(parseConfig(JSON.stringify({ ...DEFAULTS, scripts: [] })).scripts.length, 0);
 
 assert.deepEqual(move([1, 2, 3, 4], 0, 2), [2, 3, 1, 4]);

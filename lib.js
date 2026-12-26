@@ -3,7 +3,7 @@ export const DEFAULTS = {
     { id: 's1', name: 'OhSorry', url: 'https://iidx.in/' },
     { id: 's2', name: 'scoredp', url: 'https://scoredp.vercel.app/' },
     { id: 's3', name: 'DPOPz', url: 'https://dpopz.vercel.app/' },
-    { id: 's4', name: 'eagate', url: 'https://p.eagate.573.jp/game/2dx/34/index.html' },
+    { id: 's4', name: 'eagate', url: 'https://p.eagate.573.jp/' },
   ],
   scripts: [
     { id: 'c1', name: 'OhSorry', code: "fetch('https://gist.githubusercontent.com/OhSorry-DP/c3da608194c44f431abd2f1a7a4a9f5e/raw/ohsorry.js?t='+Date.now()).then(r=>r.text()).then(eval)" },
@@ -12,6 +12,7 @@ export const DEFAULTS = {
 };
 
 export const EA_HOST = 'p.eagate.573.jp';
+export const EA_URL = `https://${EA_HOST}/`; // 스크립트 대상 주소의 기본값
 // 사이트별 특성은 호스트로 구별
 const HOSTS = {
   'iidx.in': { bg: '#1a1a1a', selfInset: true },
@@ -19,8 +20,11 @@ const HOSTS = {
   'dpopz.vercel.app': { bg: '#333333', noOpen: true},
   [EA_HOST]: { bg: '#111' },
 };
-export const hostOf = (u) => (/^https?:\/\//i.test(u) ? u.split(/[/?#]/)[2].toLowerCase() : undefined);
+export const hostOf = (u) => (/^https?:\/\//i.test(u) ? u.split(/[/?#]/)[2].toLowerCase().replace(/^www\./, '') : undefined);
 export const metaOf = (u) => HOSTS[hostOf(u)] || {};
+
+// 스크립트를 실행할 탭. 보고 있는 페이지가 대상이면 해당 탭, 아니면 대상 사이트로 등록된 탭
+export const tabFor = (host, sites, cur, curUrl) => (hostOf(curUrl) === host ? cur : sites.find((s) => hostOf(s.url) === host)?.id);
 
 // 입력한 주소를 정리. Android 는 http 접속을 막기에 https 주소가 아니면 null로 처리
 export const cleanUrl = (s) => {
@@ -37,12 +41,15 @@ export const cleanCode = (s) => {
   try { return decodeURIComponent(c).trim(); } catch { return c.trim(); }
 };
 
+// 예전 버전의 기본 주소, 고치지 않고 그대로 저장돼 있으면 새 기본 주소로 바꿈
+const OLD_EA_URL = 'https://p.eagate.573.jp/game/2dx/34/index.html';
+
 // 저장된 설정값. 깨졌거나 없으면 기본값으로 처리
 export const parseConfig = (raw) => {
   try {
     const c = JSON.parse(raw);
     const ok = (a, k) => Array.isArray(a) && a.every((x) => x && [x.id, x.name, x[k]].every((v) => typeof v === 'string' && v));
-    if (ok(c.sites, 'url') && c.sites.length && ok(c.scripts, 'code')) return c;
+    if (ok(c.sites, 'url') && c.sites.length && ok(c.scripts, 'code')) return { ...c, sites: c.sites.map((s) => (s.url === OLD_EA_URL ? { ...s, url: EA_URL } : s)) };
   } catch {}
   return DEFAULTS;
 };

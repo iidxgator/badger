@@ -1,10 +1,10 @@
 import { useRef, useState } from 'react';
 import { Alert, Animated, KeyboardAvoidingView, PanResponder, Pressable, ScrollView, StyleSheet, Text, TextInput, ToastAndroid, View } from 'react-native';
-import { cleanCode, cleanUrl, dropIndex, move } from './lib';
+import { cleanCode, cleanUrl, dropIndex, EA_URL, move } from './lib';
 
 const ROW = 64; // 목록 한 줄 높이, 순서 변경 계산에 사용
 const TABS = [
-  { key: 'sites', label: '사이트', field: 'url', fieldLabel: '주소', placeholder: 'https://example.com', clean: cleanUrl, bad: 'https:// 주소를 입력해주세요.' },
+  { key: 'sites', label: '사이트', field: 'url', fieldLabel: '주소', placeholder: EA_URL, clean: (s) => cleanUrl(s.trim() || EA_URL), bad: 'https:// 주소를 입력해주세요.' },
   { key: 'scripts', label: '스크립트', field: 'code', fieldLabel: '스크립트', placeholder: 'javascript:(function(){ … })();', clean: cleanCode, bad: '스크립트를 입력해주세요.' },
 ];
 const toast = (m) => ToastAndroid.show(m, ToastAndroid.SHORT);
@@ -47,18 +47,19 @@ function Row({ item, sub, index, count, drag, onDrag, onDrop, onPress }) {
 
 export default function Settings({ config, onChange, onClose, insets, backRef }) {
   const [tab, setTab] = useState(TABS[0]);
-  const [edit, setEdit] = useState(null); // { id?, name, value, name0, value0 }
+  const [edit, setEdit] = useState(null); // { id?, name, value, target, name0, value0, target0 }
   const [drag, setDrag] = useState(null); // { from, to }
+  const isScript = tab.key === 'scripts';
   const list = config[tab.key];
   const setList = (l) => onChange({ ...config, [tab.key]: l });
 
   const startEdit = (x) => {
-    const name = x?.name || '', value = x?.[tab.field] || '';
-    setEdit({ id: x?.id, name, value, name0: name, value0: value });
+    const name = x?.name || '', value = x?.[tab.field] || '', target = (isScript && x?.url) || '';
+    setEdit({ id: x?.id, name, value, target, name0: name, value0: value, target0: target });
   };
   const back = () => {
     if (!edit) return onClose();
-    if (edit.name === edit.name0 && edit.value === edit.value0) return setEdit(null);
+    if (edit.name === edit.name0 && edit.value === edit.value0 && edit.target === edit.target0) return setEdit(null);
     Alert.alert('저장하지 않고 나갈까요?', '수정한 내용이 사라져요.', [
       { text: '계속 수정', style: 'cancel' },
       { text: '나가기', style: 'destructive', onPress: () => setEdit(null) },
@@ -70,7 +71,9 @@ export default function Settings({ config, onChange, onClose, insets, backRef })
     const name = edit.name.trim(), value = tab.clean(edit.value);
     if (!name) return toast('이름을 입력해주세요.');
     if (!value) return toast(tab.bad);
-    const x = { id: edit.id || Date.now().toString(36), name, [tab.field]: value };
+    const target = edit.target.trim() && cleanUrl(edit.target); // 비우면 eagate 지정
+    if (target === null) return toast(TABS[0].bad);
+    const x = { id: edit.id || Date.now().toString(36), name, [tab.field]: value, ...(target && { url: target }) };
     setList(edit.id ? list.map((o) => (o.id === x.id ? x : o)) : [...list, x]);
     setEdit(null);
   };
@@ -96,15 +99,21 @@ export default function Settings({ config, onChange, onClose, insets, backRef })
         <ScrollView keyboardShouldPersistTaps="handled" contentContainerStyle={{ padding: 16, paddingBottom: insets.bottom + 16 }}>
           <Text style={styles.label}>이름</Text>
           <TextInput style={styles.input} value={edit.name} onChangeText={(name) => setEdit((e) => ({ ...e, name }))} placeholder="버튼에 표시할 이름" placeholderTextColor="#777" />
+          {isScript && (
+            <>
+              <Text style={styles.label}>대상 사이트 주소</Text>
+              <TextInput style={styles.input} value={edit.target} onChangeText={(target) => setEdit((e) => ({ ...e, target }))} placeholder={EA_URL} placeholderTextColor="#777" keyboardType="url" autoCapitalize="none" autoCorrect={false} />
+            </>
+          )}
           <Text style={styles.label}>{tab.fieldLabel}</Text>
           <TextInput
-            style={[styles.input, tab.key === 'scripts' && styles.code]}
+            style={[styles.input, isScript && styles.code]}
             value={edit.value}
             onChangeText={(value) => setEdit((e) => ({ ...e, value }))}
             placeholder={tab.placeholder}
             placeholderTextColor="#777"
-            multiline={tab.key === 'scripts'}
-            keyboardType={tab.key === 'sites' ? 'url' : 'default'}
+            multiline={isScript}
+            keyboardType={isScript ? 'default' : 'url'}
             autoCapitalize="none"
             autoCorrect={false}
           />

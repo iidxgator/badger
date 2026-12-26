@@ -1,20 +1,20 @@
 import { useRef, useState, useEffect } from 'react';
-import { Alert, Animated, BackHandler, Easing, Linking, PanResponder, Pressable, ScrollView, StyleSheet, Text, TextInput, ToastAndroid, useWindowDimensions, View } from 'react-native';
+import { Alert, Animated, BackHandler, Easing, Linking, PanResponder, Platform, Pressable, ScrollView, StyleSheet, Text, TextInput, ToastAndroid, useWindowDimensions, View } from 'react-native';
 import AsyncStorage from '@react-native-async-storage/async-storage';
+import * as Clipboard from 'expo-clipboard';
 import { SafeAreaProvider, useSafeAreaInsets } from 'react-native-safe-area-context';
 import { StatusBar } from 'expo-status-bar';
 import { WebView } from 'react-native-webview';
 import appJson from './app.json';
-import { EA_HOST, findJs, hostOf, metaOf, newer, parseConfig } from './lib';
+import { EA_HOST, EA_URL, findJs, hostOf, metaOf, newer, parseConfig, tabFor } from './lib';
 import Settings from './Settings';
 
 const STORE = 'config'; // 사이트, 스크립트 목록 저장 키
 
-// 로그인 링크가 있고 DJ NAME 이 비어있으면('---') 로그인x
-const CHECK = `(function(){var s='ok',L=document.querySelector('a[href^="/gate/p/login.html"]'),
-D=document.querySelector('a[href*="djdata/status.html"] li:last-child'),dj=D?D.textContent.trim():null;
-if(location.hostname!=='${EA_HOST}')s='host';
-else if(location.pathname.indexOf('/gate/p/login')===0||(L&&(dj===null||dj===''||dj==='---')))s='login';
+// 대상 사이트가 맞는지 확인, eagate는 각 게임 헤더의 로그인 칸에 글자가 있으면 로그인x
+const checkJs = (host) => `(function(){var s='ok',L=document.querySelector('[data-id="eavd_side_login"]');
+if(location.host.replace(/^www\\./,'')!==${JSON.stringify(host)})s='host';
+else if(location.host==='${EA_HOST}'&&(location.pathname.indexOf('/gate/p/login')===0||(L&&L.textContent.trim())))s='login';
 window.ReactNativeWebView.postMessage(s);})();true;`;
 
 // 플로팅 버튼 크기, 가장자리 간격
@@ -35,7 +35,8 @@ const BG = '#1e1e24';
 const BG_JS = `(function(){function f(){var d=document.documentElement;if(d)d.style.backgroundColor='${BG}';return !!d}
 if(!f())new MutationObserver(function(_,o){if(f())o.disconnect()}).observe(document,{childList:true});
 document.addEventListener('DOMContentLoaded',function(){var d=document.documentElement,t='rgba(0, 0, 0, 0)';d.style.backgroundColor='';
-if(getComputedStyle(d).backgroundColor===t&&(!document.body||getComputedStyle(document.body).backgroundColor===t))d.style.backgroundColor='Canvas';});})();true;`;
+if(getComputedStyle(d).backgroundColor===t&&(!document.body||getComputedStyle(document.body).backgroundColor===t))d.style.backgroundColor='Canvas';
+window.ReactNativeWebView.postMessage('{"ready":1}');});})();true;`;
 
 // 새 버전 안내: GitHub 최신 Release의 태그가 앱 버전보다 높으면 Release 페이지를 열도록 안내
 // 새 버전을 낼 때는 app.json의 version을 올리고, 같은 번호의 태그로 Release 생성
@@ -48,12 +49,14 @@ const FindIcon = () => <View style={styles.lens}><View style={styles.lensBar} />
 function Main({ initial }) {
   const insets = useSafeAreaInsets();
   const [config, setConfig] = useState(initial);
-  const { sites, scripts } = config;
+  const { scripts } = config;
+  const [temp, setTemp] = useState(null); // 목록에 없는 사이트의 스크립트를 실행할 임시 탭, 하나만 두고 저장하지 않음
+  const sites = temp ? [...config.sites, temp] : config.sites;
+  const siteScroll = useRef(null);
   const [curId, setCur] = useState(sites[0].id);
   const site = sites.find((s) => s.id === curId) || sites[0]; // 보던 사이트가 삭제되면 첫 사이트로
   const cur = site.id;
   const meta = metaOf(site.url);
-  const ea = sites.find((s) => hostOf(s.url) === EA_HOST)?.id;
   const [open, setOpen] = useState(false);
   const [settings, setSettings] = useState(false);
   const settingsBack = useRef(null);
@@ -79,16 +82,21 @@ function Main({ initial }) {
   };
   // 아래 탭별 상태는 순서가 바뀌어도 섞이지 않게 사이트 ID로 구분
   const [nav, setNav] = useState({}); // 시작 주소
+  const [urls, setUrls] = useState({}); // 지금 열린 주소
   const [env, setEnv] = useState({}); // 사이트가 사용하는 안전영역 {t,b}
   const [mounted, setMounted] = useState({});
   const refs = useRef({});
   const canBack = useRef({});
-  const pending = useRef(null);
+  const pending = useRef(null); // 실행 대기 중인 스크립트 { s, id, host, wait, moved }
+  const curUrl = urls[cur] || nav[cur] || site.url;
 
   const changeConfig = (c) => {
     // 주소가 바뀐 탭은 새 주소로 다시 시작
     const moved = c.sites.filter((s) => sites.some((o) => o.id === s.id && o.url !== s.url));
     if (moved.length) setNav((n) => { const m = { ...n }; moved.forEach((s) => delete m[s.id]); return m; });
+    // 임시 탭의 사이트가 목록에 추가되면 임시 탭은 닫음
+    const added = temp && c.sites.find((s) => hostOf(s.url) === hostOf(temp.url));
+    if (added) { setTemp(null); if (cur === temp.id) setCur(added.id); }
     setConfig(c);
     AsyncStorage.setItem(STORE, JSON.stringify(c)).catch(() => toast('설정을 저장하지 못했어요.'));
   };
@@ -107,25 +115,32 @@ function Main({ initial }) {
 
   const runScript = (s) => {
     setOpen(false);
-    if (!ea) return toast('설정에서 eagate 사이트를 추가해주세요.');
-    pending.current = s;
-    setCur(ea);
-    // 방금 마운트된 경우를 위해 다음 틱에 실행
-    setTimeout(() => refs.current[ea]?.injectJavaScript(CHECK), 100);
+    const host = hostOf(s.url || EA_URL);
+    let id = tabFor(host, sites, cur, curUrl);
+    if (!id) { id = `temp${Date.now()}`; setTemp({ id, name: host, url: s.url || EA_URL }); }
+    const wait = !refs.current[id]; // 아직 안 띄운 탭은 페이지를 다 읽은 뒤 실행
+    pending.current = { s, id, host, wait };
+    setCur(id);
+    if (!wait) refs.current[id].injectJavaScript(checkJs(host));
   };
 
   const onCheck = (r) => {
-    const s = pending.current; if (!s) return;
+    const p = pending.current, { s, id, host } = p;
+    if (r === 'host' && !p.moved) { // 탭이 다른 사이트로 나가 있으면 대상 주소로 이동한 뒤 한 번 더 확인
+      p.moved = p.wait = true;
+      return load(id, s.url || EA_URL);
+    }
     pending.current = null;
-    if (r === 'ok') { refs.current[ea]?.injectJavaScript(s.code + '\n;true;'); toast(s.name); }
+    if (r === 'ok') { refs.current[id]?.injectJavaScript(s.code + '\n;true;'); toast(s.name); }
     else if (r === 'login') toast('로그인 후 다시 시도해주세요.');
-    else toast('eagate 페이지에서 실행해주세요.');
+    else toast(`${host} 페이지에서 실행해주세요.`);
   };
 
   const onMessage = (id, d, url) => {
-    if (d[0] !== '{') { if (id === ea) onCheck(d); return; }
+    if (d[0] !== '{') { if (id === pending.current?.id) onCheck(d); return; }
     let m; try { m = JSON.parse(d); } catch { return; }
-    if (Array.isArray(m.env)) {
+    if (m.ready) { if (id === cur) endReload(); } // 영상, 광고까지 기다리지 않고 내용이 준비되면 덮개를 걷음
+    else if (Array.isArray(m.env)) {
       // 탭의 설정 주소가 아니라 지금 열린 페이지 기준. 링크로 다른 사이트에 가도 맞도록
       const [t, b] = m.env.map((x) => (metaOf(url).selfInset && Number(x)) || 0);
       setEnv((v) => (v[id]?.t === t && v[id]?.b === b ? v : { ...v, [id]: { t, b } }));
@@ -133,6 +148,11 @@ function Main({ initial }) {
       const [i, n] = m.find.map((x) => Number(x) || 0);
       setFind((f) => f && { ...f, i, n });
     }
+  };
+
+  const copyUrl = async () => {
+    await Clipboard.setStringAsync(curUrl);
+    if (Platform.Version < 33) toast('주소를 복사했어요.');
   };
 
   const doFind = (q, step) => {
@@ -215,8 +235,12 @@ function Main({ initial }) {
                 sharedCookiesEnabled
                 thirdPartyCookiesEnabled
                 domStorageEnabled
-                onLoadEnd={() => { if (on) endReload(); }}
-                onNavigationStateChange={(n) => { canBack.current[s.id] = n.canGoBack; }}
+                onLoadEnd={() => {
+                  if (on) endReload();
+                  const p = pending.current;
+                  if (p?.wait && p.id === s.id) { p.wait = false; refs.current[s.id]?.injectJavaScript(checkJs(p.host)); }
+                }}
+                onNavigationStateChange={(n) => { canBack.current[s.id] = n.canGoBack; setUrls((v) => (v[s.id] === n.url ? v : { ...v, [s.id]: n.url })); }}
                 injectedJavaScriptBeforeContentLoaded={BG_JS}
                 injectedJavaScript={ENV_JS}
                 onMessage={(ev) => onMessage(s.id, ev.nativeEvent.data, ev.nativeEvent.url)}
@@ -248,6 +272,10 @@ function Main({ initial }) {
       {open && (
         <Pressable style={[StyleSheet.absoluteFill, styles.backdrop]} onPress={() => setOpen(false)}>
           <Pressable style={[styles.sheet, { paddingBottom: insets.bottom + 16 }]}>
+            <View style={styles.addr}>
+              <Text style={styles.addrT} numberOfLines={1}>{curUrl}</Text>
+              <Pressable style={styles.copy} hitSlop={{ top: 8, bottom: 4 }} onPress={copyUrl} accessibilityLabel="주소 복사"><Text style={styles.copyT}>복사</Text></Pressable>
+            </View>
             <View style={styles.row}>
               <Pressable style={[btn, styles.tall]} onPress={() => { setOpen(false); setSettings(true); }}><Text style={styles.icon}>{'⚙\uFE0E'}</Text><Text style={styles.small}>설정</Text></Pressable>
               <Pressable style={[btn, styles.tall]} onPress={goHome}><Text style={styles.icon}>⌂</Text><Text style={styles.small}>홈</Text></Pressable>
@@ -255,7 +283,7 @@ function Main({ initial }) {
               <Pressable style={[btn, styles.tall]} onPress={() => { setOpen(false); setFind({ q: '', i: 0, n: 0 }); }}><FindIcon /><Text style={styles.small}>찾기</Text></Pressable>
             </View>
             <Text style={styles.h}>사이트</Text>
-            <ScrollView horizontal showsHorizontalScrollIndicator={false} style={styles.scroll} contentContainerStyle={styles.scrollIn}>
+            <ScrollView ref={siteScroll} onContentSizeChange={() => { if (cur === temp?.id) siteScroll.current?.scrollToEnd({ animated: false }); }} horizontal showsHorizontalScrollIndicator={false} style={styles.scroll} contentContainerStyle={styles.scrollIn}>
               {sites.map((s) => <Pressable key={s.id} style={[btn, s.id === cur && styles.btnOn]} onPress={() => go(s.id)}>{label(s.name)}</Pressable>)}
             </ScrollView>
             {scripts.length > 0 && <Text style={styles.h}>스크립트</Text>}
@@ -292,6 +320,10 @@ const styles = StyleSheet.create({
   backdrop: { backgroundColor: '#0008', justifyContent: 'flex-end', zIndex: 10 },
   sheet: { backgroundColor: BG, padding: PAD, borderTopLeftRadius: 16, borderTopRightRadius: 16 },
   h: { color: '#999', fontSize: 12, marginTop: 16, marginBottom: 8 },
+  addr: { flexDirection: 'row', alignItems: 'center', height: 36, borderRadius: 8, backgroundColor: '#333', marginBottom: GAP },
+  addrT: { flex: 1, color: '#ccc', fontSize: 13, paddingLeft: 12 },
+  copy: { height: 36, paddingHorizontal: 16, justifyContent: 'center' },
+  copyT: { color: '#ff6f9f', fontSize: 14 },
   row: { flexDirection: 'row', gap: GAP },
   scroll: { marginHorizontal: -PAD, flexGrow: 0 }, // 화면 끝까지 스크롤되게
   scrollIn: { paddingHorizontal: PAD, gap: GAP },
